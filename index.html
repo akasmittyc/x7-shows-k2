@@ -123,7 +123,7 @@ function allShows0(){const a=added();const eps=Object.assign({},UP);a.forEach(x=
  const P=prog();const now=Date.now();const L=liveC();
  if(L&&L.shows&&L.shows.length){const list=L.shows.map(x=>[x.title,x.unw,x.next||null,x.status==='ended'||x.status==='canceled'?'end':'ret',x.imdb||'',x.id,x.tmdb||0]);
   const have=new Set(list.map(x=>x[0].toLowerCase()));
-  a.forEach(x=>{if(!have.has(x.title.toLowerCase()))list.push([x.title,P[x.title]!=null?P[x.title]:x.unw,x.eps.length&&x.eps[0].a?x.eps[0].a:null,x.status==='ended'||x.status==='canceled'?'end':'ret'])});
+  a.forEach(x=>{if(!have.has(x.title.toLowerCase()))list.push([x.title,P[x.title]!=null?P[x.title]:x.unw,x.eps.length&&x.eps[0].a?x.eps[0].a:null,x.status==='ended'||x.status==='canceled'?'end':'ret',x.imdb||'',x.id,x.tmdb||0])});
   return{list,eps,a,live:true}}
  const nextAir=(t,fb)=>{const l=eps[t];if(!l)return fb;const f=l.find(x=>x.a&&new Date(x.a).getTime()>now);return f?f.a:(l.some(x=>!x.a)?null:fb)};
  const base=BASE.map(b=>[b[0],P[b[0]]!=null?P[b[0]]:b[1],nextAir(b[0],b[2]),b[3]]);
@@ -211,10 +211,10 @@ async function addShow(r){set({adding:r.id});
  try{const data=await tj('/shows/'+r.id+'/seasons?extended=episodes,full');const now=Date.now();let unw=0;const eps=[];const top=Math.max(0,...data.filter(x=>x.number>0).map(x=>x.number));
   data.forEach(sn=>{if(sn.number===0)return;(sn.episodes||[]).forEach(e=>{const fa=e.first_aired;if(fa&&new Date(fa).getTime()<=now){unw++;return}if(!fa&&sn.number!==top)return;const ov=(e.overview||'').trim();let t=e.title||'';if(/^episode \d+$/i.test(t)||t==='TBA')t='';eps.push({s:sn.number,e:e.number,t,a:fa||null,o:ov.length>260?ov.slice(0,257).replace(/\s+\S*$/,'')+'...':ov})})});
   eps.sort((a,b)=>(a.a?0:1)-(b.a?0:1)||(a.a||'').localeCompare(b.a||'')||a.s-b.s||a.e-b.e);
-  ls.set('hidden',JSON.stringify(hiddenL().filter(x=>x!==r.title.toLowerCase())));await unhideRemote(r.id);const l=added().filter(a=>a.id!==r.id);l.push({id:r.id,title:r.title,status:r.status,unw,eps:eps.slice(0,14)});saveAdded(l);
+  ls.set('hidden',JSON.stringify(hiddenL().filter(x=>x!==r.title.toLowerCase())));await unhideRemote(r.id);const l=added().filter(a=>a.id!==r.id);l.push({id:r.id,title:r.title,status:r.status,imdb:r.imdb||'',tmdb:r.tmdb||0,unw,eps:eps.slice(0,14)});saveAdded(l);
   const t=tok();let wmsg='';
   if(t){try{const w=await tpost('/sync/watchlist',{shows:[{ids:{trakt:r.id}}]},t);if(w.status===401){ls.del('traktTok')}if(w.status>=300){set({adding:null,view:'search',auth:'Added here, but Trakt watchlist failed (HTTP '+w.status+(w.status===401?', please reconnect':'')+').'});return}}catch(e){set({adding:null,view:'search',auth:'Added here, but Trakt watchlist failed ('+(e.message||'error')+').'});return}}
-  ls.set('mode','shows');set({adding:null,view:'list',auth:'',mode:'shows'});restoreY()}
+  ls.set('mode','shows');set({adding:null,view:'list',auth:'',mode:'shows'});restoreY();loadArt();loadBackdrops()}
  catch(e){set({adding:null,msg:'Could not add that show ('+(e.message||'error')+').'})}}
 async function connect(){try{set({pending:true,auth:'Contacting Trakt...'});const dc=await tpost('/oauth/device/code',{client_id:KEY});if(dc.status!==200)throw new Error('code request HTTP '+dc.status);const d=dc.body;
   const url=d.verification_url+'?code='+d.user_code;window.open(url,'_blank');
@@ -273,8 +273,8 @@ async function removeShow(t){
  set({view:'list',sel:null,confirmRm:null,rmMsg:'',liveMsg:(tk&&id&&!sec)?'Removed here, but Trakt would not mark it as dropped, so it may return on other devices.':''});restoreY()}
 const artMap=()=>{try{return JSON.parse(ls.get('art')||'{}')}catch(e){return{}}};
 const provMap=()=>{try{return JSON.parse(ls.get('prov')||'{}')}catch(e){return{}}};
-let provBusy=false;
-async function loadProviders(){const tk=tmdbTok();if(!tk||provBusy)return;provBusy=true;
+let provBusy=false,provAgain=false;
+async function loadProviders(){const tk=tmdbTok();if(!tk)return;if(provBusy){provAgain=true;return}provBusy=true;provAgain=false;
  try{const A=allShows();const M=provMap();const H={Authorization:'Bearer '+tk,accept:'application/json'};let n=0;const now=Date.now();
   const jobs=[];A.list.forEach(x=>{if(x[6])jobs.push([String(x[5]||x[0]),'tv',x[6]])});movList().forEach(m=>{if(m.tmdb)jobs.push(['m'+m.id,'movie',m.tmdb])});
   for(const [key,kind,id] of jobs){const c=M[key];if(c&&now-c.t<7*864e5)continue;
@@ -284,7 +284,7 @@ async function loadProviders(){const tk=tmdbTok();if(!tk||provBusy)return;provBu
     M[key]=o}catch(e){continue}
    ls.set('prov',JSON.stringify(M));n++;if(n%4===0&&S.view==='list')render();await sleep(120)}
   if(n&&S.view!=='search')render()}catch(e){}
- provBusy=false}
+ provBusy=false;if(provAgain)loadProviders()}
 const pimg=(p,z)=>p[1]?`<img src="https://image.tmdb.org/t/p/w92${p[1]}" alt="${esc(p[0])}" title="${esc(p[0])}" style="width:${z}px;height:${z}px;border-radius:${Math.round(z/4.5)}px;object-fit:cover;box-shadow:0 1px 4px rgba(0,0,0,.6)">`:`<span style="font-size:11px;padding:3px 6px;border-radius:6px;background:#222;color:#ddd">${esc(p[0])}</span>`;
 const BRANDS=[['Netflix',/^netflix/i],['Hulu',/^hulu/i],['Disney+',/^disney/i],['Prime Video',/^(amazon )?prime video/i]];
 const ADS=/ads/i;
@@ -294,8 +294,8 @@ const provIcons=(key,z)=>{const L=majorProv(provMap()[key]);if(!L)return'';retur
 const provBlock=key=>{const c=provMap()[key];if(!c)return'';const L=c.f.length?c.f:[['Stremio','stremio']];return `<div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:12px"><span style="font-size:18px;color:#9a9a9a;min-width:92px">STREAMING</span>${L.map(p=>pimg2(p,32)+`<span class="sys" style="font-size:13px;color:#bdbdbd;margin-right:6px">${esc(p[0])}</span>`).join('')}</div>`};
 const bdMap=()=>{try{return JSON.parse(ls.get('bd')||'{}')}catch(e){return{}}};
 const tmdbTok=()=>ls.get('tmdbTok');
-let bdBusy=false;
-async function loadBackdrops(){const tk=tmdbTok();if(!tk||bdBusy)return;bdBusy=true;
+let bdBusy=false,bdAgain=false;
+async function loadBackdrops(){const tk=tmdbTok();if(!tk)return;if(bdBusy){bdAgain=true;return}bdBusy=true;bdAgain=false;
  try{const A=allShows();const M=bdMap();let n=0;const H={Authorization:'Bearer '+tk,accept:'application/json'};
   for(const x of A.list){const key=String(x[5]||x[0]);if(M[key]!==undefined)continue;
    try{let path='';
@@ -311,7 +311,7 @@ async function loadBackdrops(){const tk=tmdbTok();if(!tk||bdBusy)return;bdBusy=t
    ls.set('bd',JSON.stringify(M));n++;if(n%4===0&&S.view==='list')render();await sleep(150)}
   if(S.view==='list'||S.view==='search')render()}
  catch(e){}
- bdBusy=false;loadProviders()}
+ bdBusy=false;if(bdAgain){loadBackdrops();return}loadProviders()}
 let artBusy=false;
 async function loadArt(){if(artBusy)return;artBusy=true;
  try{const A=allShows();const M=artMap();let n=0;
@@ -431,7 +431,8 @@ document.addEventListener('submit',e=>{if(e.target.id==='tf'){e.preventDefault()
 render();
 refreshLive(false);refreshMovies(false);
 loadArt();loadBackdrops();
-const BUILD='1795734447';
+(async function backfillIds(){const l=added();let ch=false;for(const x of l){if(x.tmdb||!x.id)continue;try{const sh=await tj('/shows/'+x.id);if(sh&&sh.ids){x.tmdb=sh.ids.tmdb||0;x.imdb=x.imdb||sh.ids.imdb||'';ch=true}}catch(e){}}if(ch){saveAdded(l);render();loadArt();loadBackdrops()}})();
+const BUILD='1796860294';
 async function checkUpdate(){try{const r=await fetch(location.pathname+'?c='+Date.now(),{cache:'no-store'});if(!r.ok)return;const t=await r.text();const m=t.match(/const BUILD='(\d+)'/);if(m&&m[1]!==BUILD){location.replace(location.pathname+'?r='+m[1])}}catch(e){}}
 checkUpdate();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkUpdate();refreshLive(false);refreshMovies(false)}});
