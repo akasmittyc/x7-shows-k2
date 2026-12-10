@@ -211,6 +211,8 @@ async function addShow(r){set({adding:r.id});
  try{const data=await tj('/shows/'+r.id+'/seasons?extended=episodes,full');const now=Date.now();let unw=0;const eps=[];const top=Math.max(0,...data.filter(x=>x.number>0).map(x=>x.number));
   data.forEach(sn=>{if(sn.number===0)return;(sn.episodes||[]).forEach(e=>{const fa=e.first_aired;if(fa&&new Date(fa).getTime()<=now){unw++;return}if(!fa&&sn.number!==top)return;const ov=(e.overview||'').trim();let t=e.title||'';if(/^episode \d+$/i.test(t)||t==='TBA')t='';eps.push({s:sn.number,e:e.number,t,a:fa||null,o:ov.length>260?ov.slice(0,257).replace(/\s+\S*$/,'')+'...':ov})})});
   eps.sort((a,b)=>(a.a?0:1)-(b.a?0:1)||(a.a||'').localeCompare(b.a||'')||a.s-b.s||a.e-b.e);
+  const tk0=tok();if(tk0){try{const pr=await fx('https://api.trakt.tv/shows/'+r.id+'/progress/watched',{headers:{'trakt-api-version':'2','trakt-api-key':KEY,Authorization:'Bearer '+tk0}});if(pr.ok){const pg=await pr.json();unw=Math.max(0,(pg.aired||0)-(pg.completed||0))}}catch(e){}}
+  {const P=prog();P[r.title]=unw;ls.set('prog',JSON.stringify(P))}
   ls.set('hidden',JSON.stringify(hiddenL().filter(x=>x!==r.title.toLowerCase())));await unhideRemote(r.id);const l=added().filter(a=>a.id!==r.id);l.push({id:r.id,title:r.title,status:r.status,imdb:r.imdb||'',tmdb:r.tmdb||0,unw,eps:eps.slice(0,14)});saveAdded(l);
   const t=tok();let wmsg='';
   if(t){try{const w=await tpost('/sync/watchlist',{shows:[{ids:{trakt:r.id}}]},t);if(w.status===401){ls.del('traktTok')}if(w.status>=300){set({adding:null,view:'search',auth:'Added here, but Trakt watchlist failed (HTTP '+w.status+(w.status===401?', please reconnect':'')+').'});return}}catch(e){set({adding:null,view:'search',auth:'Added here, but Trakt watchlist failed ('+(e.message||'error')+').'});return}}
@@ -228,7 +230,7 @@ const showId=t=>IDS[t]||(((liveC()||{}).shows||[]).find(a=>a.title===t)||{}).id|
 const detGet=id=>{try{const c=JSON.parse(ls.get('det_'+id)||'null');return c&&Date.now()-c.t<DET_TTL?c:null}catch(e){return null}};
 const detSet=(id,D)=>{try{ls.set('det_'+id,JSON.stringify({t:Date.now(),unw:D.unw||[],up:D.up||[],hasProg:!!D.hasProg}))}catch(e){}};
 async function loadDetail(t){const id=showId(t),tk=tok();if(!id)return;
- const c=detGet(id);if(c&&(c.hasProg||!tk)){S.det[t]={unw:c.unw,up:c.up,hasProg:c.hasProg};if(S.view==='detail'&&S.sel===t)render();return}
+ const c=detGet(id);if(c&&(c.hasProg||!tk)){S.det[t]={unw:c.unw,up:c.up,hasProg:c.hasProg};if(c.hasProg){const P=prog();P[t]=c.unw.length;ls.set('prog',JSON.stringify(P))}if(S.view==='detail'&&S.sel===t)render();return}
  S.det[t]={loading:true};if(S.view==='detail'&&S.sel===t)render();
  let step='';
  if(liveP){try{await Promise.race([liveP,sleep(20000)])}catch(e){}}
@@ -432,7 +434,7 @@ render();
 refreshLive(false);refreshMovies(false);
 loadArt();loadBackdrops();
 (async function backfillIds(){const l=added();let ch=false;for(const x of l){if(x.tmdb||!x.id)continue;try{const sh=await tj('/shows/'+x.id);if(sh&&sh.ids){x.tmdb=sh.ids.tmdb||0;x.imdb=x.imdb||sh.ids.imdb||'';ch=true}}catch(e){}}if(ch){saveAdded(l);render();loadArt();loadBackdrops()}})();
-const BUILD='1796860294';
+const BUILD='1796861018';
 async function checkUpdate(){try{const r=await fetch(location.pathname+'?c='+Date.now(),{cache:'no-store'});if(!r.ok)return;const t=await r.text();const m=t.match(/const BUILD='(\d+)'/);if(m&&m[1]!==BUILD){location.replace(location.pathname+'?r='+m[1])}}catch(e){}}
 checkUpdate();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkUpdate();refreshLive(false);refreshMovies(false)}});
