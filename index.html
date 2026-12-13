@@ -96,7 +96,28 @@ const ls={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const REQ_MS=30000;
 // Give up on a request that never answers (including its body), so a refresh can't stay stuck.
-function tfetch(url,o){const c=new AbortController();setTimeout(()=>c.abort(),REQ_MS);return fetch(url,Object.assign({},o,{signal:c.signal}))}
+function rawFetch(url,o){const c=new AbortController();setTimeout(()=>c.abort(),REQ_MS);return fetch(url,Object.assign({},o,{signal:c.signal}))}
+// Trakt access tokens last 7 days. Keep the single-use refresh token and renew without asking to sign in again.
+function saveAuth(b){ls.set('traktTok',b.access_token);if(b.refresh_token)ls.set('traktRef',b.refresh_token);else ls.del('traktRef');
+ if(b.expires_in)ls.set('traktExp',String(Date.now()+b.expires_in*1000));else ls.del('traktExp')}
+let renewing=null;
+function renewTok(){return renewing||(renewing=renew0().finally(()=>{renewing=null}))}
+async function renew0(){const ref=ls.get('traktRef');if(!ref)return false;
+ const post=(host,extra)=>rawFetch('https://'+host+'/oauth/token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({grant_type:'refresh_token',refresh_token:ref,client_id:KEY},extra))});
+ try{let host='auth.trakt.tv',r;
+  try{r=await post(host)}catch(e){if(e.name==='AbortError')return false;host='api.trakt.tv';r=await post(host)}
+  let j=await r.json().catch(()=>null);
+  if(!r.ok&&!(j&&j.error==='invalid_grant')){r=await post(host,{redirect_uri:'urn:ietf:wg:oauth:2.0:oob'});j=await r.json().catch(()=>null)}
+  if(r.ok&&j&&j.access_token){saveAuth(j);return true}
+  if(j&&j.error==='invalid_grant'&&ls.get('traktRef')===ref){ls.del('traktRef');ls.del('traktExp')}
+ }catch(e){}
+ return false}
+async function ensureTok(){if(!ls.get('traktRef'))return;const exp=+ls.get('traktExp')||0;if(!ls.get('traktTok')||(exp&&Date.now()>exp-2*864e5))await renewTok()}
+// On a 401 from a signed-in Trakt call, renew once and retry before anything treats it as signed out.
+async function tfetch(url,o){const r=await rawFetch(url,o);const a=o&&o.headers&&o.headers.Authorization;
+ if(r.status!==401||!a||url.indexOf('https://api.trakt.tv/')!==0)return r;
+ let t=ls.get('traktTok');if(!t||a==='Bearer '+t){if(!await renewTok())return r;t=ls.get('traktTok')}
+ return rawFetch(url,Object.assign({},o,{headers:Object.assign({},o.headers,{Authorization:'Bearer '+t})}))}
 async function fx(url,o,n){n=n||5;const D=[2000,5000,10000,15000];for(let k=0;k<n;k++){try{const r=await tfetch(url,o);if((r.status===429||r.status===420||r.status>=500)&&k<n-1){const ra=+r.headers.get('Retry-After')||0;await sleep(Math.max(ra*1000,D[k]));continue}return r}catch(e){const late=e.name==='AbortError';if(k===n-1||(late&&k>0))throw late?new Error('timed out'):e;await sleep(D[k])}}}
 const prog=()=>{try{return JSON.parse(ls.get('prog')||'{}')}catch(e){return{}}};
 let S={mode:(ls.get('mode')==='movies'?'movies':'shows'),det:{},view:'list',sel:null,results:[],msg:'Search Trakt by show, movie or actor name.',auth:'',pending:false,adding:null};
@@ -226,7 +247,7 @@ async function connect(){try{set({pending:true,auth:'Contacting Trakt...'});cons
   set({auth:'A Trakt tab should have opened. If not, go to '+d.verification_url+' and enter code '+d.user_code+'. Waiting for approval...'});
   const stop=Date.now()+d.expires_in*1000;
   while(Date.now()<stop){await new Promise(r=>setTimeout(r,(d.interval||5)*1000));const t=await tpost('/oauth/device/token',{code:d.device_code,client_id:KEY});
-   if(t.status===200&&t.body&&t.body.access_token){ls.set('traktTok',t.body.access_token);set({pending:false,auth:''});return}
+   if(t.status===200&&t.body&&t.body.access_token){saveAuth(t.body);set({pending:false,auth:''});return}
    if(t.status===400||t.status===429)continue;throw new Error('sign-in HTTP '+t.status)}
   throw new Error('code expired')}catch(e){set({pending:false,auth:'Could not connect to Trakt ('+(e.message||'error')+').'})}}
 const showId=t=>IDS[t]||(((liveC()||{}).shows||[]).find(a=>a.title===t)||{}).id||(added().find(a=>a.title===t)||{}).id;
@@ -332,7 +353,7 @@ async function loadArt(){if(artBusy)return;artBusy=true;
  artBusy=false}
 let savedY=0;const restoreY=()=>{try{scrollTo(0,savedY)}catch(e){}};
 let movBusy=false;
-async function refreshMovies(force){const t=tok();if(!t||movBusy)return;const L0=liveM();
+async function refreshMovies(force){await ensureTok();const t=tok();if(!t||movBusy)return;const L0=liveM();
  if(!force&&L0&&L0.t&&Date.now()-L0.t<300000)return;
  movBusy=true;if(S.view==='list')render();
  try{const r=await fx('https://api.trakt.tv/sync/watchlist/movies?extended=full',{headers:{'trakt-api-version':'2','trakt-api-key':KEY,Authorization:'Bearer '+t}});
@@ -364,7 +385,7 @@ async function removeMovie(id){const tk=tok(),m=movList().find(x=>x.id===id);if(
 let liveBusy=false,liveP=null;
 const LIVE_TTL=15*60000,DET_TTL=60*60000,NEXT_TTL=24*3600000;
 function refreshLive(force){const p=refreshLive0(force);liveP=p;return p}
-async function refreshLive0(force){const t=tok();if(!t){if(force){S.liveMsg='Connect Trakt first (+ button) to refresh.';if(S.view==='list')render()}return}if(liveBusy)return;
+async function refreshLive0(force){await ensureTok();const t=tok();if(!t){if(force){S.liveMsg='Connect Trakt first (+ button) to refresh.';if(S.view==='list')render()}return}if(liveBusy)return;
  const L0=liveC();if(!force&&L0&&L0.t&&Date.now()-L0.t<LIVE_TTL)return;
  liveBusy=true;S.liveMsg=L0?'Updating from Trakt...':'Loading your shows from Trakt...';if(S.view==='list')render();
  const H={'trakt-api-version':'2','trakt-api-key':KEY,Authorization:'Bearer '+t};const HP={'trakt-api-version':'2','trakt-api-key':KEY};
@@ -431,14 +452,14 @@ document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)r
  else if(b.dataset.act==='retry'){loadDetail(S.sel)}
  else if(b.dataset.act==='remove'){removeShow(S.sel)}
  else if(b.dataset.act==='connect'){connect()}
- else if(b.dataset.act==='disconnect'){ls.del('traktTok');set({auth:''})}});
+ else if(b.dataset.act==='disconnect'){ls.del('traktTok');ls.del('traktRef');ls.del('traktExp');set({auth:''})}});
 document.addEventListener('submit',e=>{if(e.target.id==='tf'){e.preventDefault();const v=e.target.elements.t.value.trim();if(v){ls.set('tmdbTok',v);S.tmdbMsg='';render();loadBackdrops()}return}
  if(e.target.id!=='sf')return;e.preventDefault();const q=e.target.elements.q.value.trim();if(!q)return;set({msg:'Searching...',results:[]});runSearch(q)});
 render();
 refreshLive(false);refreshMovies(false);
 loadArt();loadBackdrops();
 (async function backfillIds(){const l=added();let ch=false;const L=liveC();const have=new Set(((L&&L.shows)||[]).map(x=>x.id));const tk=tok();const P=prog();for(const x of l){if(!x.id)continue;if(!x.tmdb){try{const sh=await tj('/shows/'+x.id);if(sh&&sh.ids){x.tmdb=sh.ids.tmdb||0;x.imdb=x.imdb||sh.ids.imdb||'';ch=true}}catch(e){}}if(tk&&!have.has(x.id)){try{const pr=await fx('https://api.trakt.tv/shows/'+x.id+'/progress/watched',{headers:{'trakt-api-version':'2','trakt-api-key':KEY,Authorization:'Bearer '+tk}});if(pr.ok){const pg=await pr.json();const u=Math.max(0,(pg.aired||0)-(pg.completed||0));if(P[x.title]!==u){P[x.title]=u;x.unw=u;ch=true}}}catch(e){}}}if(ch){saveAdded(l);ls.set('prog',JSON.stringify(P));render();loadArt();loadBackdrops()}})();
-const BUILD='1797195087';
+const BUILD='1797195394';
 async function checkUpdate(){try{const r=await fetch(location.pathname+'?c='+Date.now(),{cache:'no-store'});if(!r.ok)return;const t=await r.text();const m=t.match(/const BUILD='(\d+)'/);if(m&&m[1]!==BUILD){location.replace(location.pathname+'?r='+m[1])}}catch(e){}}
 checkUpdate();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkUpdate();refreshLive(false);refreshMovies(false)}});
