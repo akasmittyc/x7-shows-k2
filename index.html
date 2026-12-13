@@ -94,14 +94,17 @@ const hue=t=>{let h=0;for(let i=0;i<t.length;i++)h=(h*31+t.charCodeAt(i))%360;re
 const pad=n=>n<10?'0'+n:''+n;
 const ls={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}},del:k=>{try{localStorage.removeItem(k)}catch(e){}}};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-async function fx(url,o,n){n=n||5;const D=[2000,5000,10000,15000];for(let k=0;k<n;k++){try{const r=await fetch(url,o);if((r.status===429||r.status===420||r.status>=500)&&k<n-1){const ra=+r.headers.get('Retry-After')||0;await sleep(Math.max(ra*1000,D[k]));continue}return r}catch(e){if(k===n-1)throw e;await sleep(D[k])}}}
+const REQ_MS=30000;
+// Give up on a request that never answers (including its body), so a refresh can't stay stuck.
+function tfetch(url,o){const c=new AbortController();setTimeout(()=>c.abort(),REQ_MS);return fetch(url,Object.assign({},o,{signal:c.signal}))}
+async function fx(url,o,n){n=n||5;const D=[2000,5000,10000,15000];for(let k=0;k<n;k++){try{const r=await tfetch(url,o);if((r.status===429||r.status===420||r.status>=500)&&k<n-1){const ra=+r.headers.get('Retry-After')||0;await sleep(Math.max(ra*1000,D[k]));continue}return r}catch(e){const late=e.name==='AbortError';if(k===n-1||(late&&k>0))throw late?new Error('timed out'):e;await sleep(D[k])}}}
 const prog=()=>{try{return JSON.parse(ls.get('prog')||'{}')}catch(e){return{}}};
 let S={mode:(ls.get('mode')==='movies'?'movies':'shows'),det:{},view:'list',sel:null,results:[],msg:'Search Trakt by show, movie or actor name.',auth:'',pending:false,adding:null};
 const added=()=>{try{return JSON.parse(ls.get('addedShows')||'[]')}catch(e){return[]}};
 const saveAdded=l=>ls.set('addedShows',JSON.stringify(l));
 const tok=()=>ls.get('traktTok');
 async function tj(p){const r=await fx('https://api.trakt.tv'+p,{headers:{'trakt-api-version':'2','trakt-api-key':KEY}});if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
-async function tpost(p,b,t){const h={'Content-Type':'application/json','trakt-api-version':'2','trakt-api-key':KEY};if(t)h.Authorization='Bearer '+t;const r=await fetch('https://api.trakt.tv'+p,{method:'POST',headers:h,body:JSON.stringify(b)});let j=null;try{j=await r.json()}catch(e){}return{status:r.status,body:j}}
+async function tpost(p,b,t){const h={'Content-Type':'application/json','trakt-api-version':'2','trakt-api-key':KEY};if(t)h.Authorization='Bearer '+t;const r=await tfetch('https://api.trakt.tv'+p,{method:'POST',headers:h,body:JSON.stringify(b)});let j=null;try{j=await r.json()}catch(e){}return{status:r.status,body:j}}
 const set=o=>{Object.assign(S,o);render();};
 const liveC=()=>{try{return JSON.parse(ls.get('live')||'null')}catch(e){return null}};
 const liveM=()=>{try{return JSON.parse(ls.get('liveM')||'null')}catch(e){return null}};
@@ -435,7 +438,7 @@ render();
 refreshLive(false);refreshMovies(false);
 loadArt();loadBackdrops();
 (async function backfillIds(){const l=added();let ch=false;const L=liveC();const have=new Set(((L&&L.shows)||[]).map(x=>x.id));const tk=tok();const P=prog();for(const x of l){if(!x.id)continue;if(!x.tmdb){try{const sh=await tj('/shows/'+x.id);if(sh&&sh.ids){x.tmdb=sh.ids.tmdb||0;x.imdb=x.imdb||sh.ids.imdb||'';ch=true}}catch(e){}}if(tk&&!have.has(x.id)){try{const pr=await fx('https://api.trakt.tv/shows/'+x.id+'/progress/watched',{headers:{'trakt-api-version':'2','trakt-api-key':KEY,Authorization:'Bearer '+tk}});if(pr.ok){const pg=await pr.json();const u=Math.max(0,(pg.aired||0)-(pg.completed||0));if(P[x.title]!==u){P[x.title]=u;x.unw=u;ch=true}}}catch(e){}}}if(ch){saveAdded(l);ls.set('prog',JSON.stringify(P));render();loadArt();loadBackdrops()}})();
-const BUILD='1796861475';
+const BUILD='1797195087';
 async function checkUpdate(){try{const r=await fetch(location.pathname+'?c='+Date.now(),{cache:'no-store'});if(!r.ok)return;const t=await r.text();const m=t.match(/const BUILD='(\d+)'/);if(m&&m[1]!==BUILD){location.replace(location.pathname+'?r='+m[1])}}catch(e){}}
 checkUpdate();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkUpdate();refreshLive(false);refreshMovies(false)}});
