@@ -98,7 +98,10 @@ const REQ_MS=30000;
 // Give up on a request that never answers (including its body), so a refresh can't stay stuck.
 function rawFetch(url,o){const c=new AbortController();setTimeout(()=>c.abort(),REQ_MS);return fetch(url,Object.assign({},o,{signal:c.signal}))}
 // Trakt access tokens last 7 days. Keep the single-use refresh token and renew without asking to sign in again.
-function saveAuth(b){ls.set('traktTok',b.access_token);if(b.refresh_token)ls.set('traktRef',b.refresh_token);else ls.del('traktRef');
+// Sign-in history shown on the + screen. Never stores tokens or codes.
+const authLog=()=>{try{return JSON.parse(ls.get('authLog')||'[]')}catch(e){return[]}};
+function logAuth(m){const a=authLog(),l=a[a.length-1];if(l&&l[1]===m&&Date.now()-l[0]<6e4)return;a.push([Date.now(),m]);ls.set('authLog',JSON.stringify(a.slice(-12)))}
+function saveAuth(b){logAuth('Sign-in saved: pass lasts '+(b.expires_in?Math.round(b.expires_in/3600)+' hours':'an unknown time')+', renewal key '+(b.refresh_token?'received':'missing'));ls.set('traktTok',b.access_token);if(b.refresh_token)ls.set('traktRef',b.refresh_token);else ls.del('traktRef');
  if(b.expires_in)ls.set('traktExp',String(Date.now()+b.expires_in*1000));else ls.del('traktExp')}
 let renewing=null;
 function renewTok(){return renewing||(renewing=renew0().finally(()=>{renewing=null}))}
@@ -109,13 +112,15 @@ async function renew0(){const ref=ls.get('traktRef');if(!ref)return false;
   let j=await r.json().catch(()=>null);
   if(!r.ok&&!(j&&j.error==='invalid_grant')){r=await post(host,{redirect_uri:'urn:ietf:wg:oauth:2.0:oob'});j=await r.json().catch(()=>null)}
   if(r.ok&&j&&j.access_token){saveAuth(j);return true}
+  logAuth('Renewal failed: HTTP '+r.status+' '+((j&&[j.error,j.error_description].filter(Boolean).join(', '))||''));
   if(j&&j.error==='invalid_grant'&&ls.get('traktRef')===ref){ls.del('traktRef');ls.del('traktExp')}
- }catch(e){}
+ }catch(e){logAuth('Renewal failed: '+(e.name||'network error'))}
  return false}
 async function ensureTok(){if(!ls.get('traktRef'))return;const exp=+ls.get('traktExp')||0;if(!ls.get('traktTok')||(exp&&Date.now()>exp-2*864e5))await renewTok()}
 // On a 401 from a signed-in Trakt call, renew once and retry before anything treats it as signed out.
 async function tfetch(url,o){const r=await rawFetch(url,o);const a=o&&o.headers&&o.headers.Authorization;
  if(r.status!==401||!a||url.indexOf('https://api.trakt.tv/')!==0)return r;
+ logAuth('Trakt refused the pass (401) at '+url.slice(20).split('?')[0]);
  let t=ls.get('traktTok');if(!t||a==='Bearer '+t){if(!await renewTok())return r;t=ls.get('traktTok')}
  return rawFetch(url,Object.assign({},o,{headers:Object.assign({},o.headers,{Authorization:'Bearer '+t})}))}
 async function fx(url,o,n){n=n||5;const D=[2000,5000,10000,15000];for(let k=0;k<n;k++){try{const r=await tfetch(url,o);if((r.status===429||r.status===420||r.status>=500)&&k<n-1){const ra=+r.headers.get('Retry-After')||0;await sleep(Math.max(ra*1000,D[k]));continue}return r}catch(e){const late=e.name==='AbortError';if(k===n-1||(late&&k>0))throw late?new Error('timed out'):e;await sleep(D[k])}}}
@@ -204,7 +209,7 @@ function render(){const A=allShows();let h='';
  else{const t=tok();const have=new Set(A.list.map(x=>x[0].toLowerCase()));
   const res=S.results.map((r,i)=>{const dn=r.kind==='movie'?movList().some(x=>x.id===r.id):have.has(r.title.toLowerCase());const busy=S.adding===r.id;
    return `<article style="padding:18px 0;border-bottom:1px solid #1c1c1c;display:flex;gap:14px;align-items:flex-start"><div style="flex:1;min-width:0"><div style="font-size:32px;line-height:1">${esc(r.title.toUpperCase())}</div><div style="margin-top:6px;font-size:20px;line-height:1;color:#8a8a8a">${esc([r.kind==='movie'?'Movie':'Show',r.year,r.network,r.status,r.via].filter(Boolean).join(' \u00b7 ').toUpperCase())}</div><p class="sys" style="margin:10px 0 0;font-size:14px;line-height:1.45;color:#bdbdbd">${esc(r.overview)}</p></div><button class="btn" data-add="${i}" ${dn||busy?'disabled':''}>${dn?'Added':busy?'Adding...':'+ Add'}</button></article>`}).join('');
-  h=hdr(`<h1 style="margin:22px 0 14px;font-size:52px;line-height:.95">Add a show or movie</h1><form id="sf" style="display:flex;gap:10px"><input name="q" type="search" autocomplete="off" placeholder="Show, movie or actor" class="sys"><button class="btn" style="border-radius:12px;padding:0 22px">Search</button></form><div class="sys" style="margin-top:14px;display:flex;flex-wrap:wrap;align-items:center;gap:10px;font-size:14px;line-height:1.4;color:#9a9a9a"><span>${esc(S.auth||(t?'Trakt connected: added shows and movies also go on your Trakt watchlist.':'Not connected to Trakt: shows stay on this page only, and movies need Trakt.'))}</span>${!t&&!S.pending?'<button class="ghost" data-act="connect">Connect Trakt</button>':''}${t?'<button class="ghost" data-act="disconnect" style="border-color:#333;color:#bdbdbd">Disconnect</button>':''}</div>${tmdbTok()?'<div class="sys" style="margin-top:14px;font-size:14px;color:#9a9a9a">TMDB backdrops on. <button class="ghost" data-act="tmdboff" style="border-color:#333;color:#bdbdbd">Remove token</button></div>':`<form id="tf" style="display:flex;gap:10px;margin-top:14px"><input name="t" type="password" autocomplete="off" placeholder="Paste TMDB read access token" class="sys" style="font-size:14px;padding:10px 12px"><button class="ghost" style="font-size:14px">Save</button></form>`}${S.tmdbMsg?`<div class="sys" style="margin-top:8px;font-size:13px;color:#c98">${esc(S.tmdbMsg)}</div>`:''}`)+`<main class="w sys" style="padding:4px 20px 48px"><p style="margin:20px 0;font-size:15px;line-height:1.5;color:#9a9a9a">${esc(S.msg)}</p>${res}</main>`}
+  h=hdr(`<h1 style="margin:22px 0 14px;font-size:52px;line-height:.95">Add a show or movie</h1><form id="sf" style="display:flex;gap:10px"><input name="q" type="search" autocomplete="off" placeholder="Show, movie or actor" class="sys"><button class="btn" style="border-radius:12px;padding:0 22px">Search</button></form><div class="sys" style="margin-top:14px;display:flex;flex-wrap:wrap;align-items:center;gap:10px;font-size:14px;line-height:1.4;color:#9a9a9a"><span>${esc(S.auth||(t?'Trakt connected: added shows and movies also go on your Trakt watchlist.':'Not connected to Trakt: shows stay on this page only, and movies need Trakt.'))}</span>${!t&&!S.pending?'<button class="ghost" data-act="connect">Connect Trakt</button>':''}${t?'<button class="ghost" data-act="disconnect" style="border-color:#333;color:#bdbdbd">Disconnect</button>':''}</div>${connectBox()}${logBox()}${tmdbTok()?'<div class="sys" style="margin-top:14px;font-size:14px;color:#9a9a9a">TMDB backdrops on. <button class="ghost" data-act="tmdboff" style="border-color:#333;color:#bdbdbd">Remove token</button></div>':`<form id="tf" style="display:flex;gap:10px;margin-top:14px"><input name="t" type="password" autocomplete="off" placeholder="Paste TMDB read access token" class="sys" style="font-size:14px;padding:10px 12px"><button class="ghost" style="font-size:14px">Save</button></form>`}${S.tmdbMsg?`<div class="sys" style="margin-top:8px;font-size:13px;color:#c98">${esc(S.tmdbMsg)}</div>`:''}`)+`<main class="w sys" style="padding:4px 20px 48px"><p style="margin:20px 0;font-size:15px;line-height:1.5;color:#9a9a9a">${esc(S.msg)}</p>${res}</main>`}
  const keep=document.querySelector('#sf input');const kv=keep?keep.value:'';
  document.getElementById('app').innerHTML=h;const ni=document.querySelector('#sf input');if(ni&&kv)ni.value=kv;}
 async function runSearch(q){const enc=encodeURIComponent(q);
@@ -242,14 +247,22 @@ async function addShow(r){set({adding:r.id});
   if(t){try{const w=await tpost('/sync/watchlist',{shows:[{ids:{trakt:r.id}}]},t);if(w.status===401){ls.del('traktTok')}if(w.status>=300){set({adding:null,view:'search',auth:'Added here, but Trakt watchlist failed (HTTP '+w.status+(w.status===401?', please reconnect':'')+').'});return}}catch(e){set({adding:null,view:'search',auth:'Added here, but Trakt watchlist failed ('+(e.message||'error')+').'});return}}
   ls.set('mode','shows');set({adding:null,view:'list',auth:'',mode:'shows'});restoreY();loadArt();loadBackdrops()}
  catch(e){set({adding:null,msg:'Could not add that show ('+(e.message||'error')+').'})}}
-async function connect(){try{set({pending:true,auth:'Contacting Trakt...'});const dc=await tpost('/oauth/device/code',{client_id:KEY});if(dc.status!==200)throw new Error('code request HTTP '+dc.status);const d=dc.body;
-  const url=d.verification_url+'?code='+d.user_code;window.open(url,'_blank');
-  set({auth:'A Trakt tab should have opened. If not, go to '+d.verification_url+' and enter code '+d.user_code+'. Waiting for approval...'});
-  const stop=Date.now()+d.expires_in*1000;
-  while(Date.now()<stop){await new Promise(r=>setTimeout(r,(d.interval||5)*1000));const t=await tpost('/oauth/device/token',{code:d.device_code,client_id:KEY});
-   if(t.status===200&&t.body&&t.body.access_token){saveAuth(t.body);set({pending:false,auth:''});return}
-   if(t.status===400||t.status===429)continue;throw new Error('sign-in HTTP '+t.status)}
-  throw new Error('code expired')}catch(e){set({pending:false,auth:'Could not connect to Trakt ('+(e.message||'error')+').'})}}
+async function connect(){try{set({pending:true,dc:null,auth:'Contacting Trakt...'});const dc=await tpost('/oauth/device/code',{client_id:KEY});if(dc.status!==200)throw new Error('code request HTTP '+dc.status);const d=dc.body;
+  const info={code:d.device_code,user:d.user_code,url:d.verification_url,interval:d.interval||5,stop:Date.now()+d.expires_in*1000};
+  ls.set('traktDev',JSON.stringify(info));await pollDev(info)}catch(e){connectFailed(e)}}
+function connectFailed(e){ls.del('traktDev');set({pending:false,dc:null,auth:'Could not connect to Trakt ('+(e.message||'error')+').'})}
+// The code is saved so approval still completes if iOS closes the app while you are in Safari.
+async function pollDev(d){set({pending:true,dc:d,auth:''});const live=()=>(ls.get('traktDev')||'').indexOf(d.code)>-1;
+ while(Date.now()<d.stop){await sleep(d.interval*1000);if(!live())return;let t;
+  try{t=await tpost('/oauth/device/token',{code:d.code,client_id:KEY})}catch(e){continue}
+  if(t.status===200&&t.body&&t.body.access_token){saveAuth(t.body);ls.del('traktDev');set({pending:false,dc:null,auth:''});refreshLive('full');refreshMovies(true);return}
+  if(t.status===400||t.status===429||t.status>=500)continue;throw new Error('sign-in HTTP '+t.status)}
+ throw new Error('code expired')}
+function connectBox(){const d=S.dc;if(!d)return'';const web=d.url+'?code='+encodeURIComponent(d.user),ios=navigator.standalone===true;
+ const href=ios?web.replace(/^https:\/\//,'x-safari-https://'):web,a='display:inline-block;text-decoration:none';
+ return `<div class="sys" style="margin-top:16px;padding:16px;border:1px solid #333;border-radius:14px;color:#bdbdbd;font-size:14px;line-height:1.5"><div>Your Trakt code</div><div style="font-size:34px;letter-spacing:.12em;color:#fff;margin:6px 0 12px;user-select:all">${esc(d.user)}</div><div style="display:flex;flex-wrap:wrap;gap:10px"><a class="btn" style="${a}" href="${esc(href)}" target="_blank" rel="noopener">Open Trakt${ios?' in Safari':''}</a><button class="ghost" data-act="copycode">${d.copied?'Copied':'Copy code'}</button><button class="ghost" data-act="cancelconnect">Cancel</button></div><p style="margin:12px 0 0">Approve in Trakt, then come back to this app.${ios?` If the button does nothing, <a style="color:#fff" href="${esc(web)}" target="_blank" rel="noopener">open it this way</a>.`:''}</p></div>`}
+function logBox(){const a=authLog();if(!a.length)return'';const f=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+ return `<div class="sys" style="margin-top:14px;font-size:12px;line-height:1.6;color:#777"><div>Sign-in log (ET)</div>${a.slice().reverse().map(x=>`<div>${esc(f.format(x[0]))}: ${esc(x[1])}</div>`).join('')}</div>`}
 const showId=t=>IDS[t]||(((liveC()||{}).shows||[]).find(a=>a.title===t)||{}).id||(added().find(a=>a.title===t)||{}).id;
 const detGet=id=>{try{const c=JSON.parse(ls.get('det_'+id)||'null');return c&&Date.now()-c.t<DET_TTL?c:null}catch(e){return null}};
 const detSet=(id,D)=>{try{ls.set('det_'+id,JSON.stringify({t:Date.now(),unw:D.unw||[],up:D.up||[],hasProg:!!D.hasProg}))}catch(e){}};
@@ -452,14 +465,18 @@ document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)r
  else if(b.dataset.act==='retry'){loadDetail(S.sel)}
  else if(b.dataset.act==='remove'){removeShow(S.sel)}
  else if(b.dataset.act==='connect'){connect()}
- else if(b.dataset.act==='disconnect'){ls.del('traktTok');ls.del('traktRef');ls.del('traktExp');set({auth:''})}});
+ else if(b.dataset.act==='copycode'){const d=S.dc;if(d&&navigator.clipboard)navigator.clipboard.writeText(d.user).then(()=>{d.copied=true;render()}).catch(()=>{})}
+ else if(b.dataset.act==='cancelconnect'){ls.del('traktDev');set({pending:false,dc:null,auth:''})}
+ else if(b.dataset.act==='disconnect'){logAuth('You tapped Disconnect');ls.del('traktTok');ls.del('traktRef');ls.del('traktExp');set({auth:''})}});
 document.addEventListener('submit',e=>{if(e.target.id==='tf'){e.preventDefault();const v=e.target.elements.t.value.trim();if(v){ls.set('tmdbTok',v);S.tmdbMsg='';render();loadBackdrops()}return}
  if(e.target.id!=='sf')return;e.preventDefault();const q=e.target.elements.q.value.trim();if(!q)return;set({msg:'Searching...',results:[]});runSearch(q)});
 render();
+if(!tok())logAuth('App opened with no pass, renewal key '+(ls.get('traktRef')?'saved':'not saved'));
+(function resumeConnect(){let d=null;try{d=JSON.parse(ls.get('traktDev'))}catch(e){}if(!d)return;if(tok()||Date.now()>=d.stop){ls.del('traktDev');return}S.view='search';pollDev(d).catch(connectFailed)})();
 refreshLive(false);refreshMovies(false);
 loadArt();loadBackdrops();
 (async function backfillIds(){const l=added();let ch=false;const L=liveC();const have=new Set(((L&&L.shows)||[]).map(x=>x.id));const tk=tok();const P=prog();for(const x of l){if(!x.id)continue;if(!x.tmdb){try{const sh=await tj('/shows/'+x.id);if(sh&&sh.ids){x.tmdb=sh.ids.tmdb||0;x.imdb=x.imdb||sh.ids.imdb||'';ch=true}}catch(e){}}if(tk&&!have.has(x.id)){try{const pr=await fx('https://api.trakt.tv/shows/'+x.id+'/progress/watched',{headers:{'trakt-api-version':'2','trakt-api-key':KEY,Authorization:'Bearer '+tk}});if(pr.ok){const pg=await pr.json();const u=Math.max(0,(pg.aired||0)-(pg.completed||0));if(P[x.title]!==u){P[x.title]=u;x.unw=u;ch=true}}}catch(e){}}}if(ch){saveAdded(l);ls.set('prog',JSON.stringify(P));render();loadArt();loadBackdrops()}})();
-const BUILD='1797195394';
+const BUILD='1797291231';
 async function checkUpdate(){try{const r=await fetch(location.pathname+'?c='+Date.now(),{cache:'no-store'});if(!r.ok)return;const t=await r.text();const m=t.match(/const BUILD='(\d+)'/);if(m&&m[1]!==BUILD){location.replace(location.pathname+'?r='+m[1])}}catch(e){}}
 checkUpdate();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkUpdate();refreshLive(false);refreshMovies(false)}});
